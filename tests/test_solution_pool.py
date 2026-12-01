@@ -173,8 +173,7 @@ def run_cg(monkeypatch):
         kwargs.setdefault("use_pricing_pool", options is not None)
         # Exercise pool operations even when greedy could find all improvements.
         kwargs.setdefault("use_greedy_pricing", False)
-        for name in ("use_pricing_second_phase", "use_pricing_final_enrichment",
-                     "use_pricing_duplicate_retries"):
+        for name in ("use_pricing_second_phase", "use_pricing_final_enrichment"):
             kwargs.setdefault(name, False)
         result = cg.orchestrator(
             Queue(), None, 3, time.perf_counter(), ConfigData(*dimensions),
@@ -217,9 +216,9 @@ def test_batch_cg_geometry_certificates_and_metrics(run_cg, mode, dimensions, op
 
 
 @pytest.mark.parametrize("greedy", [False, True])
-@pytest.mark.parametrize("second,enrichment,retries", product((False, True), repeat=3))
+@pytest.mark.parametrize("second,enrichment", product((False, True), repeat=2))
 def test_single_rectangle_certifies_closure_with_fixed_pool(
-        run_cg, monkeypatch, greedy, second, enrichment, retries):
+        run_cg, monkeypatch, greedy, second, enrichment):
     from models.column_generation import column_generation_solver as cg
     from models.column_generation.slave_problem import IncrementalPricingModel
 
@@ -251,7 +250,7 @@ def test_single_rectangle_certifies_closure_with_fixed_pool(
         PricingPoolOptions(mode="passive", max_columns=5, capacity=20, intensity=1),
         dimensions=(3, 2, 3, 2), pricing_mode="reuse", random_seed=0, threads=1,
         use_greedy_pricing=greedy, use_pricing_second_phase=second,
-        use_pricing_final_enrichment=enrichment, use_pricing_duplicate_retries=retries)
+        use_pricing_final_enrichment=enrichment)
 
     assert not result.execution.error_message
     assert result.execution.termination_status == "Normal"
@@ -305,7 +304,7 @@ def test_pool_options_survive_spawn_and_wall_timeout(heuristics):
                          item_width=3, item_height=2),
         use_pricing_second_phase=heuristics,
         use_pricing_final_enrichment=heuristics,
-        use_pricing_duplicate_retries=heuristics, pool_options=PricingPoolOptions(),
+        pool_options=PricingPoolOptions(),
         random_seed=1, threads=1, use_greedy_pricing=False)
     assert not result.execution.error_message
     assert result.metrics.restricted_integer_master == 4
@@ -380,8 +379,7 @@ def test_pool_is_saved_before_phase_two_on_one_persistent_instance(run_cg, monke
     monkeypatch.setattr(IncrementalMasterModel, "add_slice", observed_add)
     options = PricingPoolOptions(mode=mode, populate_time_s=0.2, populate_ratio=10)
     result = run_cg(options, use_pricing_second_phase=True,
-                             use_pricing_final_enrichment=True,
-                             use_pricing_duplicate_retries=True)
+                             use_pricing_final_enrichment=True)
     assert not result.execution.error_message
     assert result.metrics.restricted_integer_master == 4
     assert result.diagnostics.lp_convergence_proven
@@ -432,8 +430,7 @@ def test_config_and_explicit_pool_selection(run_cg, monkeypatch, flag, override,
 
     result = run_cg(options, use_pricing_pool=override,
                     use_pricing_second_phase=None if enabled else False,
-                    use_pricing_final_enrichment=None if enabled else False,
-                    use_pricing_duplicate_retries=None if enabled else False)
+                    use_pricing_final_enrichment=None if enabled else False)
     assert not result.execution.error_message
     assert result.metrics.restricted_integer_master == 4
     assert (result.metrics.pool_examined > 0) is enabled
@@ -512,10 +509,10 @@ def test_pool_component_is_accounted_when_external_monitor_interrupts():
     assert not stopped.diagnostics.lp_convergence_proven
 
 
-@pytest.mark.parametrize("second,enrichment,retries", product((False, True), repeat=3))
+@pytest.mark.parametrize("second,enrichment", product((False, True), repeat=2))
 @pytest.mark.parametrize("pool", [False, True])
 def test_all_heuristic_combinations_reuse_and_restore_real_pricing(
-        run_cg, monkeypatch, second, enrichment, retries, pool):
+        run_cg, monkeypatch, second, enrichment, pool):
     from models.column_generation import column_generation_solver as cg
     from models.column_generation.slave_problem import IncrementalPricingModel
 
@@ -557,8 +554,7 @@ def test_all_heuristic_combinations_reuse_and_restore_real_pricing(
     monkeypatch.setattr(cg, "refine_slave_model", observed_refine)
     result = run_cg(PricingPoolOptions() if pool else None,
                     use_pricing_second_phase=second,
-                    use_pricing_final_enrichment=enrichment,
-                    use_pricing_duplicate_retries=retries)
+                    use_pricing_final_enrichment=enrichment)
     assert not result.execution.error_message
     assert result.metrics.restricted_integer_master == result.metrics.lp_value == 4
     assert result.diagnostics.lp_convergence_proven
@@ -576,9 +572,9 @@ def test_all_disabled_matches_configured_baseline(run_cg):
     options = PricingPoolOptions()
     results = [
         run_cg(options, use_pricing_second_phase=None,
-               use_pricing_final_enrichment=None, use_pricing_duplicate_retries=None),
+               use_pricing_final_enrichment=None),
         run_cg(options, use_pricing_second_phase=False,
-               use_pricing_final_enrichment=False, use_pricing_duplicate_retries=False),
+               use_pricing_final_enrichment=False),
     ]
 
     def behavior(result):
@@ -596,13 +592,12 @@ def test_all_disabled_matches_configured_baseline(run_cg):
     assert behavior(results[0]) == behavior(results[1])
 
 
-@pytest.mark.parametrize("second,enrichment,retries", product((False, True), repeat=3))
-def test_independent_runtime_config_survives_spawn(monkeypatch, second, enrichment, retries):
+@pytest.mark.parametrize("second,enrichment", product((False, True), repeat=2))
+def test_independent_runtime_config_survives_spawn(monkeypatch, second, enrichment):
     from models.column_generation import column_generation_solver as cg
 
     monkeypatch.setattr(cg.config, "USE_PRICING_SECOND_PHASE", second)
     monkeypatch.setattr(cg.config, "USE_PRICING_FINAL_ENRICHMENT", enrichment)
-    monkeypatch.setattr(cg.config, "USE_PRICING_DUPLICATE_RETRIES", retries)
     result = cg.execute_with_time_limit(
         15, instance=dict(case_name="independent_flags_spawn", bin_width=6, bin_height=4,
                           item_width=3, item_height=2),

@@ -6,9 +6,8 @@ import config
 from models.column_generation.pricing_options import resolve_pricing_heuristics
 
 
-FLAG_NAMES = ("use_pricing_second_phase", "use_pricing_final_enrichment",
-              "use_pricing_duplicate_retries")
-COMBINATIONS = list(product((False, True), repeat=3))
+FLAG_NAMES = ("use_pricing_second_phase", "use_pricing_final_enrichment")
+COMBINATIONS = list(product((False, True), repeat=2))
 
 
 def test_pricing_heuristics_default_to_disabled():

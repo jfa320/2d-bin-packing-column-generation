@@ -56,7 +56,7 @@ def worker(name, limit, record):
                 SinkQueue(), None, limit, started, ConfigData(*CASES[name]),
                 case_name=name, return_structured=True,
                 use_pricing_second_phase=False, use_pricing_final_enrichment=False,
-                use_pricing_duplicate_retries=False, record_iterations=record)
+                record_iterations=record)
             elapsed = time.perf_counter() - started
     row = {"case": name, "record_iterations": record, "worker_time_s": elapsed,
            "termination_status": result.execution.termination_status,

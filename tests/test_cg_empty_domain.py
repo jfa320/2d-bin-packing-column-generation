@@ -20,8 +20,7 @@ NO_FIT_CASES = [(5, 5, 6, 1), (5, 5, 11, 1), (5, 2, 3, 3), (2, 2, 3, 2)]
 OPTIONS = [
     {},
     dict(initialization="mixed", use_greedy_pricing=False, use_pricing_pool=True,
-         use_pricing_second_phase=True, use_pricing_final_enrichment=True,
-         use_pricing_duplicate_retries=True, pricing_mode="reuse"),
+         use_pricing_second_phase=True, use_pricing_final_enrichment=True, pricing_mode="reuse"),
 ]
 
 

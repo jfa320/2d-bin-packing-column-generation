@@ -51,7 +51,6 @@ def test_case1_structured_phase_metrics(heuristics):
         case_name=f"instrumentation_case1_{heuristics}", return_structured=True,
         use_pricing_second_phase=heuristics,
         use_pricing_final_enrichment=heuristics,
-        use_pricing_duplicate_retries=heuristics,
         use_pricing_pool=False,
     )
     metrics, diagnostics = result.metrics, result.diagnostics

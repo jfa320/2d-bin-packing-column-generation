@@ -7,6 +7,9 @@ import pytest
 
 from models.column_generation import column_generation_solver as cg
 from models.column_generation import master_problem, slave_problem
+from models.column_generation.solution_pool import (
+    PoolCandidate, PricingPoolOptions, candidate_from_slice,
+)
 from objects import Item, Slice
 from objects.ConfigData import ConfigData
 from utils.status_normalizer import map_cplex_lp_status, map_cplex_mip_status
@@ -34,7 +37,11 @@ def stub_run(monkeypatch):
     def build_master(*args):
         clock[0] += 1
         master_builds.append(args[1])
-        return object()
+        model = Mock()
+        model.variables.get_lower_bounds.return_value = 0.0
+        model.variables.get_upper_bounds.return_value = 1e20
+        model.solution.get_reduced_costs.return_value = 1.0
+        return model
 
     class PricingSessionStub:
         def __init__(self, *args):
@@ -97,8 +104,7 @@ def stub_run(monkeypatch):
             return response
 
         monkeypatch.setattr(cg, "solve_slave_model", slave)
-        for name in ("use_pricing_second_phase", "use_pricing_final_enrichment",
-                     "use_pricing_duplicate_retries"):
+        for name in ("use_pricing_second_phase", "use_pricing_final_enrichment"):
             kwargs.setdefault(name, False)
         return cg.orchestrator(Queue(), SimpleNamespace(value=True), 1000000, 0,
                                ConfigData(4, 4, 1, 1), return_structured=True,
@@ -165,8 +171,7 @@ def test_reused_pricing_is_built_once_and_update_time_is_recorded(
     monkeypatch.setattr(cg.config, "USE_PRICING_SECOND_PHASE", global_enhancements)
     result = stub_run([(make_slice(1), 1, ["z_x_1_0"]), (None, 0, [])],
                       pricing_mode=pricing_mode, use_pricing_second_phase=False,
-                                                 use_pricing_final_enrichment=False,
-                                                 use_pricing_duplicate_retries=False)
+                                                 use_pricing_final_enrichment=False)
     assert result.execution.termination_status == "Normal"
     assert len(sessions) == 1
     assert sessions[0].preparations == 2
@@ -204,8 +209,7 @@ def test_auto_reuses_pricing_when_enhancements_are_enabled(
         stub_run, monkeypatch, heuristics, global_flag):
     monkeypatch.setattr(cg.config, "USE_PRICING_SECOND_PHASE", global_flag)
     result = stub_run([(None, None, [])], pricing_mode="auto", use_pricing_second_phase=heuristics,
-                                                               use_pricing_final_enrichment=heuristics,
-                                                               use_pricing_duplicate_retries=heuristics)
+                                                               use_pricing_final_enrichment=heuristics)
     assert result.execution.termination_status == "Normal"
     assert len(stub_run.pricing_models) == 1
     assert result.metrics.pricing_build_time_s == 1
@@ -531,8 +535,7 @@ def test_parent_deadline_drains_partial_results(monkeypatch, incumbent):
     monkeypatch.setattr(cg.multiprocessing, "Process", lambda **kwargs: process)
     result = cg.execute_with_time_limit(0.2, {"case_name": "stub", "bin_width": 4,
         "bin_height": 4, "item_width": 1, "item_height": 1}, use_pricing_second_phase=False,
-                                                             use_pricing_final_enrichment=False,
-                                                             use_pricing_duplicate_retries=False)
+                                                             use_pricing_final_enrichment=False)
     assert result.execution.termination_status == "TimeLimit"
     assert result.execution.objective_value == incumbent
     assert result.metrics.lp_value == 2.5
@@ -661,23 +664,12 @@ def test_second_phase_optimum_cannot_supply_primary_proof():
 def test_extra_pricing_time_and_status_are_included(stub_run):
     result = stub_run([(make_slice(1), 0.0, ["z_x_1_0"]), (None, None, [])],
                       use_pricing_second_phase=True,
-                      use_pricing_final_enrichment=True,
-                      use_pricing_duplicate_retries=True)
+                      use_pricing_final_enrichment=True)
     assert result.metrics.pricing_time_s == 6
     assert result.metrics.master_lp_time_s == 3
     assert result.diagnostics.cg_stop_reason == "pricing_converged"
     assert result.diagnostics.lp_convergence_proven
     assert result.diagnostics.auxiliary_pricing_status.raw_cplex_status == 101
-
-
-def test_duplicate_retry_time_is_included(stub_run):
-    result = stub_run([(make_slice(0), 1.0, ["z_x_0_0"]), (None, 0.0, [])],
-                      use_pricing_second_phase=True,
-                      use_pricing_final_enrichment=True,
-                      use_pricing_duplicate_retries=True)
-    assert result.metrics.pricing_time_s == 6
-    assert result.diagnostics.cg_stop_reason == "duplicate"
-    assert not result.diagnostics.lp_convergence_proven
 
 
 def test_constant_lp_keeps_generating_until_exact_pricing_closes(stub_run, monkeypatch):
@@ -698,8 +690,7 @@ def test_constant_lp_keeps_generating_until_exact_pricing_closes(stub_run, monke
     pricing = [(make_slice(x), 1.0, [f"z_x_{x}_0"]) for x in range(1, count + 1)]
     pricing.extend([(None, 0.0, []), (None, None, [])])
     result = stub_run(pricing, use_pricing_second_phase=True,
-                               use_pricing_final_enrichment=True,
-                               use_pricing_duplicate_retries=True,
+                      use_pricing_final_enrichment=True,
                       use_greedy_pricing=False, record_iterations=False)
     assert result.execution.termination_status == "Normal"
     assert relaxed_solves == [1.5] * (count + 1)
@@ -844,21 +835,81 @@ def test_failed_master_does_not_reuse_previous_iteration_values(stub_run, monkey
     assert row.lp_status.raw_cplex_status == 11
 
 
-def test_successful_duplicate_retry_closes_one_attempt_before_continue(stub_run):
-    result = stub_run([(make_slice(0), 1.0, ["z_x_0_0"]),
-                       (make_slice(1), 1.0, ["z_x_1_0"]), (None, 0.0, [])],
-                      use_pricing_second_phase=True,
-                      use_pricing_final_enrichment=True,
-                      use_pricing_duplicate_retries=True)
-    assert [row.iteration for row in result.iterations] == [1, 2]
-    first = result.iterations[0]
-    assert first.stop_reason == "alternative_column_added"
-    assert first.pricing_calls == 2
-    assert first.pricing_build_time_s == 2
-    assert first.pricing_solve_time_s == 4
-    assert first.pool_after == 2
-    assert first.generated_columns == 1
-    assert first.auxiliary_pricing_status.raw_cplex_status == 101
+@pytest.mark.parametrize("duplicate_stage", ["main", "refined"])
+def test_positive_duplicate_stops_even_with_useful_pool_candidate(
+        stub_run, monkeypatch, duplicate_stage):
+    duplicate = (make_slice(0), 1.0, ["z_x_0_0"])
+    primary = duplicate if duplicate_stage == "main" else (
+        make_slice(1), 1.0, ["z_x_1_0"])
+    alternative = PoolCandidate(((2, 0, "x"),), ((2, 0),), 1.0)
+    monkeypatch.setattr(cg, "collect_pricing_extras", lambda *args: [alternative])
+    monkeypatch.setattr(cg, "refine_slave_model", lambda *args: duplicate)
+    result = stub_run([primary], use_pricing_pool=True, pool_options=PricingPoolOptions(),
+                      use_pricing_second_phase=duplicate_stage == "refined")
+    assert not result.execution.error_message
+    assert result.diagnostics.cg_stop_reason == "duplicate"
+    assert not result.diagnostics.lp_convergence_proven
+    assert result.metrics.generated_columns == result.metrics.pool_extra_columns == 0
+    assert result.metrics.lp_pool_size == result.metrics.integer_pool_size == 1
+    assert len(stub_run.pricing_models) == 1
+
+
+def test_pool_batch_adds_distinct_columns_with_one_pricing_call(stub_run, monkeypatch):
+    incumbent = PoolCandidate(((1, 0, "x"),), ((1, 0),), 1.0)
+    alternative = PoolCandidate(((2, 0, "x"),), ((2, 0),), 1.0)
+    collect_extras = Mock(return_value=[incumbent, alternative])
+    monkeypatch.setattr(cg, "collect_pricing_extras", collect_extras)
+    result = stub_run([(make_slice(1), 1.0, ["z_x_1_0"]), (None, 0.0, [])],
+                      use_pricing_pool=True, pool_options=PricingPoolOptions())
+    assert not result.execution.error_message
+    collect_extras.assert_called_once()
+    first, second = result.iterations
+    assert first.stop_reason == "column_batch_added"
+    assert first.pricing_calls == 1
+    assert (first.pool_before, first.pool_after, first.generated_columns) == (1, 3, 2)
+    assert result.metrics.pool_extra_columns == 1
+    assert second.stop_reason == "pricing_converged"
+    assert result.diagnostics.lp_convergence_proven
+
+
+def test_pool_adds_new_column_when_stabilized_duplicate_is_zero_on_original_duals(
+        stub_run, monkeypatch):
+    duals_by_iteration = iter([
+        {"pi": {"(0,0)": 1.0}},
+        {"pi": {"(0,0)": 1.0, "(1,0)": 1.0}},
+        {"pi": {f"({x},{y})": 1.0 for x in range(4) for y in range(4)}},
+    ])
+    solve_master = cg.solve_master_model
+
+    def master(model, queue, manual, relaxed, initial):
+        value, duals, variables = solve_master(model, queue, manual, relaxed, initial)
+        return value, next(duals_by_iteration) if relaxed else duals, variables
+
+    original_stabilize = cg.stabilize_duals
+
+    def stabilize(current, previous):
+        # Smooth the iteration after adding z_x_1_0, and finish with exact duals.
+        return original_stabilize(current, previous) if len(current["pi"]) == 2 else current
+
+    alternative = PoolCandidate(((2, 0, "x"),), ((2, 0),), 1.0)
+    collect_extras = Mock(side_effect=[[], [alternative]])
+    monkeypatch.setattr(cg, "solve_master_model", master)
+    monkeypatch.setattr(cg, "collect_pricing_extras", collect_extras)
+    monkeypatch.setattr(cg.config, "USE_DUAL_STABILIZATION", True)
+    monkeypatch.setattr(cg, "stabilize_duals", stabilize)
+    monkeypatch.setattr(cg, "candidate_from_slice", candidate_from_slice)
+    result = stub_run([
+        (make_slice(1), 1.0, ["z_x_1_0"]),
+        (make_slice(1), 0.8, ["z_x_1_0"]),
+        (None, 0.0, []),
+    ], use_pricing_pool=True, pool_options=PricingPoolOptions(),
+        use_greedy_pricing=False)
+    assert not result.execution.error_message
+    assert len(stub_run.pricing_models) == 3
+    assert [row.generated_columns for row in result.iterations] == [1, 1, 0]
+    assert result.metrics.pool_extra_columns == 1
+    assert result.diagnostics.cg_stop_reason == "pricing_converged"
+    assert result.diagnostics.lp_convergence_proven
 
 
 @pytest.mark.parametrize("component", ["master_build", "master_solve", "pricing_build", "pricing_solve"])
@@ -1100,10 +1151,10 @@ def test_dual_extraction_error_keeps_this_iteration_lp_without_stale_pricing(stu
     assert row.pricing_objective is None
 
 
-@pytest.mark.parametrize("second,enrichment,retries", product((False, True), repeat=3))
+@pytest.mark.parametrize("second,enrichment", product((False, True), repeat=2))
 @pytest.mark.parametrize("raw,bound,proven", [(101, None, True), (107, 1.0, False)])
 def test_independent_enrichment_and_phase_two_preserve_primary_proof(
-        stub_run, monkeypatch, second, enrichment, retries, raw, bound, proven):
+        stub_run, monkeypatch, second, enrichment, raw, bound, proven):
     refined_kinds = []
 
     def refine(model, progress, w, h, iw, sh, primary, remaining):
@@ -1118,8 +1169,7 @@ def test_independent_enrichment_and_phase_two_preserve_primary_proof(
         (make_slice(1), 0.0, ["z_x_1_0"]),
         (make_slice(2), 0.0, ["z_x_2_0"]), (None, None, []),
     ], pricing_raw_status=raw, pricing_best_bound=bound,
-        use_pricing_second_phase=second, use_pricing_final_enrichment=enrichment,
-        use_pricing_duplicate_retries=retries)
+        use_pricing_second_phase=second, use_pricing_final_enrichment=enrichment)
     assert not result.execution.error_message
     assert len(stub_run.pricing_models) == (3 if enrichment else 1)
     assert refined_kinds == (["main"] + (["extra"] if enrichment else []) if second else [])
@@ -1130,50 +1180,56 @@ def test_independent_enrichment_and_phase_two_preserve_primary_proof(
     assert result.diagnostics.pricing_best_bound == (0.0 if proven else bound)
 
 
-@pytest.mark.parametrize("second,enrichment,retries", product((False, True), repeat=3))
-def test_independent_duplicate_retries_cannot_certify_lp(
-        stub_run, monkeypatch, second, enrichment, retries):
-    refined_kinds = []
-    monkeypatch.setattr(cg, "refine_slave_model",
-                        lambda model, progress, w, h, iw, sh, primary, remaining:
-                        refined_kinds.append(progress.pricing_kind) or primary)
-    result = stub_run([(make_slice(0), 1.0, ["z_x_0_0"]), (None, 0.0, [])],
+@pytest.mark.parametrize("second,enrichment", product((False, True), repeat=2))
+@pytest.mark.parametrize("reported", [0.0, 1.0])
+def test_positive_duplicate_stops_without_certifying_or_searching_again(
+        stub_run, monkeypatch, second, enrichment, reported):
+    refine = Mock(side_effect=AssertionError("positive duplicates stop before refinement"))
+    monkeypatch.setattr(cg, "refine_slave_model", refine)
+    result = stub_run([(make_slice(0), reported, ["z_x_0_0"])],
                       use_pricing_second_phase=second,
-                      use_pricing_final_enrichment=enrichment,
-                      use_pricing_duplicate_retries=retries)
+                      use_pricing_final_enrichment=enrichment)
     assert not result.execution.error_message
-    assert len(stub_run.pricing_models) == (2 if retries else 1)
-    assert refined_kinds == (["main"] if second else [])
+    assert len(stub_run.pricing_models) == 1
+    assert len(result.iterations) == 1
+    assert result.iterations[0].pricing_time_s == 3
+    assert result.diagnostics.auxiliary_pricing_status.raw_cplex_status is None
+    refine.assert_not_called()
     assert result.diagnostics.cg_stop_reason == "duplicate"
     assert not result.diagnostics.lp_convergence_proven
-    assert result.diagnostics.pricing_objective == 1.0
+    assert result.diagnostics.convergence_basis is None
+    assert result.diagnostics.pricing_objective == reported
     assert result.metrics.generated_columns == 0
 
 
-@pytest.mark.parametrize("kind", ["extra", "duplicate_retry"])
-def test_independent_auxiliary_searches_keep_five_attempt_limit(stub_run, kind):
-    value = 0.0 if kind == "extra" else 1.0
-    response = (make_slice(0), value, ["z_x_0_0"])
-    result = stub_run([response] * 6, use_pricing_second_phase=False,
-                      use_pricing_final_enrichment=kind == "extra",
-                      use_pricing_duplicate_retries=kind == "duplicate_retry")
+def test_enrichment_keeps_five_attempt_limit(stub_run, monkeypatch):
+    solve_master = cg.solve_master_model
+
+    def master(model, queue, manual, relaxed, initial):
+        value, _, variables = solve_master(model, queue, manual, relaxed, initial)
+        return value, {"pi": {"(0,0)": 1.0}} if relaxed else None, variables
+
+    monkeypatch.setattr(cg, "solve_master_model", master)
+    monkeypatch.setattr(cg, "candidate_from_slice", candidate_from_slice)
+    response = (make_slice(0), 0.0, ["z_x_0_0"])
+    result = stub_run([response] * 6, use_pricing_final_enrichment=True)
     assert not result.execution.error_message
     assert len(stub_run.pricing_models) == 6
-    assert result.diagnostics.lp_convergence_proven is (kind == "extra")
+    assert result.diagnostics.lp_convergence_proven
+    assert result.metrics.generated_columns == 0
 
 
-@pytest.mark.parametrize("second,enrichment,retries", product((False, True), repeat=3))
+@pytest.mark.parametrize("second,enrichment", product((False, True), repeat=2))
 @pytest.mark.parametrize("stabilization", [False, True])
 def test_independent_flags_do_not_control_dual_stabilization(
-        stub_run, monkeypatch, second, enrichment, retries, stabilization):
+        stub_run, monkeypatch, second, enrichment, stabilization):
     monkeypatch.setattr(cg.config, "USE_DUAL_STABILIZATION", stabilization)
     stabilize = Mock(side_effect=lambda duals, previous: duals)
     monkeypatch.setattr(cg, "stabilize_duals", stabilize)
     result = stub_run([(make_slice(1), 1.0, ["z_x_1_0"]),
                        (None, 0.0, []), (None, None, [])],
                       use_pricing_second_phase=second,
-                      use_pricing_final_enrichment=enrichment,
-                      use_pricing_duplicate_retries=retries)
+                      use_pricing_final_enrichment=enrichment)
     assert not result.execution.error_message
     assert stabilize.call_count == (2 if stabilization else 0)
 
@@ -1186,7 +1242,6 @@ def test_independent_flags_do_not_control_dual_stabilization(
 def test_slave_api_respects_independent_second_phase_flag(monkeypatch, configured, override, expected):
     monkeypatch.setattr(cg.config, "USE_PRICING_SECOND_PHASE", configured)
     monkeypatch.setattr(cg.config, "USE_PRICING_FINAL_ENRICHMENT", True)
-    monkeypatch.setattr(cg.config, "USE_PRICING_DUPLICATE_RETRIES", True)
     model = Mock()
     model.solution.get_status.return_value = 101
     model.solution.is_primal_feasible.return_value = True
@@ -1203,7 +1258,7 @@ def test_slave_api_respects_independent_second_phase_flag(monkeypatch, configure
     assert solver.refine.call_count == int(expected)
 
 
-@pytest.mark.parametrize("flags", product((False, True), repeat=3))
+@pytest.mark.parametrize("flags", product((False, True), repeat=2))
 def test_parent_passes_resolved_independent_flags_to_child(monkeypatch, flags):
     from models.column_generation.pricing_options import PricingHeuristics
 

@@ -14,7 +14,6 @@ from instances import (
 # Independent optional pricing searches; None in the API follows these defaults.
 USE_PRICING_SECOND_PHASE = False
 USE_PRICING_FINAL_ENRICHMENT = False
-USE_PRICING_DUPLICATE_RETRIES = False
 # Experimental dual smoothing, disabled by default.
 USE_DUAL_STABILIZATION = False
 # Try greedy pricing before the exact model. False restores exact-only pricing.

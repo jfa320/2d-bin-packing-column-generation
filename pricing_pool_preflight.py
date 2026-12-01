@@ -168,7 +168,7 @@ def worker(args):
                 result = cg.orchestrator(
                     Sink(), None, args.time, started, config, case_name=args.case,
                     return_structured=True, use_pricing_second_phase=False,
-                    use_pricing_final_enrichment=False, use_pricing_duplicate_retries=False,
+                    use_pricing_final_enrichment=False,
                     pricing_mode="reuse", use_pricing_pool=False, use_greedy_pricing=False)
         report["baseline"] = dict(metrics=asdict(result.metrics),
                                   diagnostics=asdict(result.diagnostics),

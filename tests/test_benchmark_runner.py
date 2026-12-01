@@ -50,10 +50,9 @@ def test_pool_options_and_reproducible_controls_have_separate_report(tmp_path, h
     options = PricingPoolOptions()
 
     def execute(max_time, instance, use_pricing_second_phase,
-                use_pricing_final_enrichment, use_pricing_duplicate_retries, **kwargs):
+                use_pricing_final_enrichment, **kwargs):
         assert use_pricing_second_phase is heuristics
         assert use_pricing_final_enrichment is heuristics
-        assert use_pricing_duplicate_retries is heuristics
         assert kwargs == dict(pool_options=options, random_seed=2, threads=1,
                               initialization="homogeneous", initial_mixed_max_columns=24)
         result = make_result()
@@ -62,8 +61,7 @@ def test_pool_options_and_reproducible_controls_have_separate_report(tmp_path, h
 
     runner.run_benchmark(source, output, execute=execute, pool_options=options,
                          random_seed=2, threads=1, use_pricing_second_phase=heuristics,
-                                                   use_pricing_final_enrichment=heuristics,
-                                                   use_pricing_duplicate_retries=heuristics)
+                                                   use_pricing_final_enrichment=heuristics)
     assert len(read_report(output)) == 1  # Original CSV schema is unchanged.
     path = tmp_path / "pool_pool.jsonl"
     row = json.loads(path.read_text())
@@ -72,7 +70,7 @@ def test_pool_options_and_reproducible_controls_have_separate_report(tmp_path, h
     assert row["random_seed"] == 2
     assert row["use_pricing_second_phase"] is heuristics
     assert row["use_pricing_final_enrichment"] is heuristics
-    assert row["use_pricing_duplicate_retries"] is heuristics
+    assert "use_pricing_duplicate_retries" not in row
     assert row["pricing_mode"] == "reuse"
     before = path.read_bytes()
     # Even if the ordinary outputs are removed, the pool report is protected.
@@ -225,7 +223,6 @@ def test_all_csv_rows_order_flags_dimensions_metrics_and_flush(tmp_path):
         assert max_time == 12
         assert heuristics == dict(use_pricing_second_phase=False,
                                   use_pricing_final_enrichment=False,
-                                  use_pricing_duplicate_retries=False,
                                   initialization="homogeneous", initial_mixed_max_columns=24)
         assert pool_options.mode == "passive"
         assert pool_options.max_columns == 5
@@ -449,7 +446,6 @@ def test_cli_defaults_and_smoke_override(monkeypatch, tmp_path):
     assert calls[0][1]["pool_options"] == PricingPoolOptions()
     assert calls[0][1]["use_pricing_second_phase"] is None
     assert calls[0][1]["use_pricing_final_enrichment"] is None
-    assert calls[0][1]["use_pricing_duplicate_retries"] is None
     assert runner.main(["--input", "small.csv", "--expected-count", "2", "--time", "5",
                         "--output", "out.csv", "--trace", "out.trc", "--detailed-csv"]) == 0
     assert calls[1] == (("small.csv", tmp_path / "out.csv"),
@@ -457,13 +453,12 @@ def test_cli_defaults_and_smoke_override(monkeypatch, tmp_path):
                          "run_paver_after": True, "paver_path": None,
                          "paver_output": None, "overwrite": False, "detailed_csv": True,
                          "pool_options": PricingPoolOptions(), "use_pricing_second_phase": None,
-                         "use_pricing_final_enrichment": None, "use_pricing_duplicate_retries": None,
+                         "use_pricing_final_enrichment": None,
                          "initialization": "homogeneous", "initial_mixed_max_columns": 24})
     assert runner.main(["--pricing-second-phase", "--pricing-final-enrichment",
-                        "--pricing-duplicate-retries", "--no-paver"]) == 0
+                        "--no-paver"]) == 0
     assert calls[2][1]["use_pricing_second_phase"] is True
     assert calls[2][1]["use_pricing_final_enrichment"] is True
-    assert calls[2][1]["use_pricing_duplicate_retries"] is True
     assert calls[2][1]["pool_options"] == PricingPoolOptions()
     assert runner.main(["--pool-mode", "off", "--no-paver"]) == 0
     assert calls[3][1]["pool_options"] is None
@@ -769,11 +764,9 @@ def test_iteration_projection_ignores_unfinalized_snapshot():
 
 @pytest.mark.parametrize("second", [False, True])
 @pytest.mark.parametrize("enrichment", [False, True])
-@pytest.mark.parametrize("retries", [False, True])
-def test_independent_flags_reach_benchmark_and_jsonl(tmp_path, second, enrichment, retries):
+def test_independent_flags_reach_benchmark_and_jsonl(tmp_path, second, enrichment):
     source = write_input(tmp_path / "input.csv", 1)
-    settings = dict(use_pricing_second_phase=second, use_pricing_final_enrichment=enrichment,
-                    use_pricing_duplicate_retries=retries)
+    settings = dict(use_pricing_second_phase=second, use_pricing_final_enrichment=enrichment)
     calls = []
 
     def execute(*args, **kwargs):
@@ -792,14 +785,19 @@ def test_cli_independent_flags_and_negative_overrides(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(runner, "run_benchmark", lambda *a, **kw: calls.append(kw) or tmp_path)
     assert runner.main(["--pricing-final-enrichment", "--no-pricing-second-phase",
-                        "--pricing-duplicate-retries", "--no-paver"]) == 0
+                        "--no-paver"]) == 0
     assert calls[0]["use_pricing_second_phase"] is False
     assert calls[0]["use_pricing_final_enrichment"] is True
-    assert calls[0]["use_pricing_duplicate_retries"] is True
 
 
-@pytest.mark.parametrize("flag", ["use_pricing_second_phase", "use_pricing_final_enrichment",
-                                  "use_pricing_duplicate_retries"])
+@pytest.mark.parametrize("flag", ["--pricing-duplicate-retries", "--no-pricing-duplicate-retries"])
+def test_cli_rejects_removed_duplicate_retry_flags(flag):
+    with pytest.raises(SystemExit) as exc:
+        runner.main([flag])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("flag", ["use_pricing_second_phase", "use_pricing_final_enrichment"])
 def test_benchmark_rejects_invalid_flag_before_writing(tmp_path, flag):
     with pytest.raises(ValueError, match=flag):
         runner.run_benchmark(tmp_path / "missing.csv", tmp_path / "out.csv",

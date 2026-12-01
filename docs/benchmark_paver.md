@@ -4,8 +4,8 @@ Ejecutar desde la raíz del repositorio, con el entorno Python/CPLEX del
 solver. Para comparar todos los modelos de `main.py`, consultar el
 [README](../README.md#ejecución-de-instancias). `benchmark_runner.py` ejecuta
 solo el modelo propio de generación de columnas. Las heurísticas de finalización
-están desactivadas por defecto y se controlan mediante tres flags independientes
-sobre el mismo pricing persistente. El solution pool está activo.
+están desactivadas por defecto y se controlan mediante dos flags independientes
+sobre el mismo pricing persistente. El solution pool está activo por defecto.
 
 Para interpretar un informe ya generado, consultar los
 [archivos de salida](#archivos-que-entrega-paver), la
@@ -78,7 +78,7 @@ siguen disponibles en los resultados estructurados de la API.
 La inicialización consume el presupuesto global y su tiempo está incluido en
 `cg_time_s`. `generated_columns` excluye todas las semillas, también las mixtas.
 No se calcula un entero inicial adicional durante la ejecución normal.
-Para comparar estrategias, conservar greedy, pool, los tres flags de heurísticas,
+Para comparar estrategias, conservar greedy, pool, los flags de heurísticas,
 estabilización dual, semilla, hilos y presupuesto, cambiando solo la inicialización.
 Un mejor primer LP no demuestra por sí solo una mejora de tiempo o de calidad final.
 
@@ -107,21 +107,24 @@ también está protegido contra sobrescritura. Para comparar variantes, usar
 las mismas instancias, presupuestos, semillas e hilos y salidas distintas.
 
 Para comparar heurísticas, mantener el pool activo y variar solamente los flags
-`--pricing-second-phase`, `--pricing-final-enrichment` y
-`--pricing-duplicate-retries`, conservando los demás parámetros. Pueden combinarse
-libremente; las formas `--no-pricing-*` las desactivan explícitamente. Si se omiten,
-siguen los tres flags de `config.py`, todos en `False` por defecto. El enriquecimiento
+`--pricing-second-phase` y `--pricing-final-enrichment`. Las formas
+`--no-pricing-*` desactivan cada opción explícitamente. Si se omiten, siguen
+los valores de `config.py`, ambos en `False` por defecto. El enriquecimiento
 solo ejecuta la segunda fase cuando esta también está habilitada.
 
 Todos los flujos usan una única instancia CPLEX del pricing; la estabilización
 dual está desactivada por defecto y no depende de estos flags. En la API,
-`run_benchmark` acepta `use_pricing_second_phase`, `use_pricing_final_enrichment`
-y `use_pricing_duplicate_retries`; omitir `pool_options` usa el pool habitual y
-pasar `pool_options=None` solicita el control de una columna. El JSONL registra
-los tres valores resueltos y `pricing_mode="reuse"`, además de las opciones del pool.
+`run_benchmark` acepta `use_pricing_second_phase` y
+`use_pricing_final_enrichment`. Omitir `pool_options` usa el pool habitual.
+Pasar `pool_options=None` solicita el control de una columna. El JSONL registra
+los dos valores resueltos y `pricing_mode="reuse"`, además de las opciones del
+pool. En JSONL históricos, `use_pricing_duplicate_retries` registra si
+la corrida habilitó los reintentos ante duplicados. Las iteraciones
+`alternative_column_added` indican que uno de esos reintentos incorporó
+una columna.
 
-La [guía del algoritmo](algorithm.md#heurísticas-de-finalización) detalla los
-tres mecanismos y su configuración independiente.
+La [guía del algoritmo](algorithm.md#heurísticas-de-finalización) detalla ambos
+mecanismos y su configuración independiente.
 
 El diagnóstico independiente observa una trayectoria de una columna y
 reproduce sus duales sin incorporar candidatos adicionales al maestro:
@@ -204,7 +207,7 @@ factibilidad geométrica y correspondencia entre los pools LP/IP.
 |---|---|
 | `pricing_converged` | Pricing principal con evidencia suficiente de cierre. |
 | `pricing_nonpositive_unproven` | Incumbente no positivo sin prueba suficiente. |
-| `duplicate` | Parada por columna duplicada. |
+| `duplicate` | Parada sin cierre LP. Un incumbente del pricing principal o refinado equivale a una columna del último maestro y su costo reducido con los duales originales supera `EPS`. |
 | `lp_failure` / `lp_limit` | LP sin objetivo y duales utilizables, por fallo o límite. |
 | `pricing_no_solution` / `pricing_limit` | Pricing sin solución utilizable o limitado sin demostrar cierre. |
 | `pricing_no_column` | Objetivo positivo sin columna utilizable. |

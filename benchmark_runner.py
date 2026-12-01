@@ -259,8 +259,8 @@ def run_benchmark(input_path=DEFAULT_INPUT, output_path=None, *, max_time=1200,
                   overwrite=False, detailed_csv=False, pool_options=_DEFAULT_POOL_OPTIONS,
                   random_seed=None, threads=None,
                   use_pricing_second_phase=None, use_pricing_final_enrichment=None,
-                  use_pricing_duplicate_retries=None, initialization=None,
-                  initial_mixed_max_columns=None, compare_models=False, run_comparator_mip=True):
+                  initialization=None, initial_mixed_max_columns=None,
+                  compare_models=False, run_comparator_mip=True):
     """Write outputs and return the report Path; execute is a CG test seam.
 
     Relative output/trace paths are relative to the working directory. Solver
@@ -277,8 +277,7 @@ def run_benchmark(input_path=DEFAULT_INPUT, output_path=None, *, max_time=1200,
     from models.column_generation.pricing_options import resolve_pricing_heuristics
     heuristics = resolve_pricing_heuristics(
         use_pricing_second_phase=use_pricing_second_phase,
-        use_pricing_final_enrichment=use_pricing_final_enrichment,
-        use_pricing_duplicate_retries=use_pricing_duplicate_retries)
+        use_pricing_final_enrichment=use_pricing_final_enrichment)
     from models.column_generation.initialization import resolve_initialization
     initial_options = resolve_initialization(initialization, initial_mixed_max_columns)
     if pool_options is _DEFAULT_POOL_OPTIONS:
@@ -473,9 +472,6 @@ def main(argv=None):
     parser.add_argument("--pricing-final-enrichment", dest="use_pricing_final_enrichment",
                         action=argparse.BooleanOptionalAction, default=None,
                         help="Search for near-zero columns after column generation.")
-    parser.add_argument("--pricing-duplicate-retries", dest="use_pricing_duplicate_retries",
-                        action=argparse.BooleanOptionalAction, default=None,
-                        help="Search for positive alternatives to duplicate columns.")
     parser.add_argument("--pool-columns", type=int, default=5)
     parser.add_argument("--pool-capacity", type=int, default=20)
     parser.add_argument("--pool-intensity", type=int)
@@ -505,7 +501,6 @@ def main(argv=None):
     independent_flags = {
         "use_pricing_second_phase": args.use_pricing_second_phase,
         "use_pricing_final_enrichment": args.use_pricing_final_enrichment,
-        "use_pricing_duplicate_retries": args.use_pricing_duplicate_retries,
     }
     pool_options = None
     if args.pool_mode != "off":

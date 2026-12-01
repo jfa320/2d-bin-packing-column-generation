@@ -27,7 +27,14 @@ prevalece sobre ese flag.
 
 El maestro LP se actualiza incrementalmente; si la actualización falla, se reconstruye desde el pool. El maestro entero final se construye de nuevo y utiliza únicamente las columnas generadas. Esta resolución no garantiza por sí sola el óptimo entero del problema original.
 
-Las heurísticas del pricing tienen tres flags independientes en `config.py`, todos desactivados por defecto: `USE_PRICING_SECOND_PHASE`, `USE_PRICING_FINAL_ENRICHMENT` y `USE_PRICING_DUPLICATE_RETRIES`. El enriquecimiento final solo ejecuta la segunda fase si su flag está activo. El flujo base se detiene ante un duplicado positivo sin alternativas útiles del pool. El pricing se construye una sola vez y se reutiliza con y sin heurísticas; los cambios auxiliares se restauran sobre el mismo objeto. Las fallas de actualización o restauración se informan sin reconstruir el pricing. La formulación, la configuración de la API y la compatibilidad están en la [guía del algoritmo](docs/algorithm.md#heurísticas-de-finalización).
+Las heurísticas del pricing se controlan de forma independiente mediante
+`USE_PRICING_SECOND_PHASE` y `USE_PRICING_FINAL_ENRICHMENT` en
+`config.py`. Ambas están desactivadas por defecto. El enriquecimiento final
+solo ejecuta la segunda fase si su flag está activo. El pricing se construye
+una sola vez y se reutiliza con y sin heurísticas. Los cambios auxiliares se
+restauran sobre el mismo objeto y los errores de actualización o restauración
+cierran la sesión. La configuración de la API está en la
+[guía del algoritmo](docs/algorithm.md#heurísticas-de-finalización).
 
 La generación múltiple está activada con `USE_PRICING_SOLUTION_POOL=True` en `config.py`:
 incorpora hasta cinco columnas útiles del pool habitual cuando se ejecuta el pricing exacto,
@@ -231,7 +238,7 @@ Desde la raíz del repositorio, ejecutar:
 python benchmark_runner.py --input "benchmark_validation_baseline.csv" --output "Results\benchmark.csv" --trace "Results\benchmark.trc" --time 300
 ```
 
-El runner procesa todas las filas del CSV de entrada y por defecto ejecuta sólo generación de columnas. Las heurísticas de finalización están desactivadas por defecto y se controlan por separado con `--pricing-second-phase`, `--pricing-final-enrichment` y `--pricing-duplicate-retries`; el pool permanece activo. El parámetro `--time` define el límite de pared compartido por CG y el maestro entero para cada instancia. Un entero `NA` por timeout o interrupción no acredita una solución entera subóptima. Con `--compare-models` también ejecuta PS rotado y Andrade–Birgin, y genera los [reportes comparativos LP y entero](docs/benchmark_paver.md#comparación-lp-y-entera).
+El runner procesa todas las filas del CSV de entrada y por defecto ejecuta sólo generación de columnas. Las heurísticas de finalización están desactivadas por defecto y se controlan por separado mediante `--pricing-second-phase` y `--pricing-final-enrichment`, con el pool activo. El parámetro `--time` define el límite de pared compartido por CG y el maestro entero para cada instancia. Un entero `NA` por timeout o interrupción no acredita una solución entera subóptima. Con `--compare-models` también ejecuta PS rotado y Andrade–Birgin, y genera los [reportes comparativos LP y entero](docs/benchmark_paver.md#comparación-lp-y-entera).
 Al finalizar, ejecuta PAVER usando la ruta configurada en `paver.properties`.
 El informe queda en `Results\benchmark_paver\index.html` cuando la traza se
 llama `Results\benchmark.trc`.

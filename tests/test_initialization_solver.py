@@ -51,8 +51,7 @@ def test_default_homogeneous_and_explicit_mixed_keep_a_single_pricing_instance(
     result = cg.orchestrator(
         Queue(), SimpleNamespace(value=True), 15, 0, ConfigData(50, 20, 13, 8),
         return_structured=True, initialization=initialization, threads=1,
-        use_pricing_second_phase=False, use_pricing_final_enrichment=False,
-        use_pricing_duplicate_retries=False)
+        use_pricing_second_phase=False, use_pricing_final_enrichment=False)
     assert result.execution.termination_status == "Normal"
     if expect_mixed:
         assert result.metrics.initial_mixed_columns > 0
@@ -70,8 +69,7 @@ def test_mixed_output_is_feasible_after_normalizing_both_axes(monkeypatch):
     result = cg.orchestrator(
         Queue(), SimpleNamespace(value=True), 15, 0, ConfigData(4, 6, 2, 3),
         return_structured=True, initialization="mixed", threads=1,
-        use_pricing_second_phase=False, use_pricing_final_enrichment=False,
-        use_pricing_duplicate_retries=False)
+        use_pricing_second_phase=False, use_pricing_final_enrichment=False)
     assert result.execution.termination_status == "Normal"
     assert result.metrics.initial_mixed_columns > 0
     assert result.metrics.restricted_integer_master == pytest.approx(4)
@@ -102,8 +100,7 @@ def test_parent_config_and_overrides_survive_spawn(monkeypatch, configured_strat
     result = cg.execute_with_time_limit(
         15, instance=config.get_instance("case7"), initialization=override,
         initial_mixed_max_columns=cap, record_iterations=False, threads=1,
-        use_pricing_second_phase=False, use_pricing_final_enrichment=False,
-        use_pricing_duplicate_retries=False)
+        use_pricing_second_phase=False, use_pricing_final_enrichment=False)
     assert result.execution.termination_status == "Normal", result.execution.error_message
     assert result.metrics.initial_columns == 3 + expected_mixed
     assert result.metrics.initial_mixed_columns == expected_mixed

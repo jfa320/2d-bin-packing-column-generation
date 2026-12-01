@@ -7,8 +7,8 @@ de referencia del catálogo no interviene en esa cota.
 
 ## Flujo base
 
-Los tres flags `USE_PRICING_SECOND_PHASE`, `USE_PRICING_FINAL_ENRICHMENT` y
-`USE_PRICING_DUPLICATE_RETRIES` están en `False` por defecto en `config.py`.
+Los flags `USE_PRICING_SECOND_PHASE` y `USE_PRICING_FINAL_ENRICHMENT` están
+en `False` por defecto en `config.py`.
 
 ```mermaid
 flowchart TD
@@ -21,7 +21,9 @@ flowchart TD
     N -- Sí --> H
     N -- No --> F[Construir o actualizar pricing exacto y resolver]
     E -- No --> K[Finalizar generación]
-    F --> G{¿Columna nueva con valor mayor que EPS?}
+    F --> P{¿El pricing repite una columna del RMP con costo reducido mayor que EPS?}
+    P -- Sí --> K
+    P -- No --> G{¿Columna nueva con valor mayor que EPS?}
     G -- Sí --> H[Agregar al pool y actualizar maestro]
     H --> I{¿Actualización exitosa?}
     I -- Sí --> D
@@ -156,9 +158,15 @@ evidencia de cierre descrita más abajo.
 Una colocación aporta `1 - suma(pi de sus celdas)`. Con
 `USE_PRICING_SOLUTION_POOL=False`, el flujo base devuelve una solución por
 iteración y acepta una columna nueva si `valor(s) > EPS`,
-con `EPS=1e-9`. Se detiene si faltan datos LP utilizables, una solución
-factible del pricing o una columna utilizable; también ante valor no positivo
-o una columna positiva duplicada.
+con `EPS=1e-9`. El ciclo se detiene si faltan datos LP utilizables, una
+solución factible del pricing o una columna utilizable, y cuando el pricing
+principal devuelve un valor menor o igual a `EPS`.
+
+Si el incumbente del pricing principal o de la segunda fase equivale a una
+columna del último RMP y su costo reducido con los duales originales supera
+`EPS`, el ciclo se detiene antes de incorporar columnas del lote. La
+parada queda registrada como `duplicate`, sin certificado de cierre. Las
+repeticiones dentro del lote se eliminan al deduplicar candidatos.
 
 ### Pricing greedy previo
 
@@ -180,7 +188,7 @@ cierre LP y nunca genera un estado óptimo ni una cota de pricing.
 `USE_GREEDY_PRICING=True` en `config.py` activa el intento; cambiarlo a `False`
 recupera el flujo anterior. En `orchestrator` y `execute_with_time_limit`,
 `use_greedy_pricing=None` sigue ese flag y un booleano explícito lo sobrescribe.
-Es independiente de las tres heurísticas opcionales y del solution pool; la selección
+Es independiente de las heurísticas de finalización y del solution pool. La selección
 se resuelve en el padre y se transmite explícitamente al proceso hijo. El diagnóstico
 `pricing_pool_preflight.py` lo desactiva para observar el control exacto.
 
@@ -214,9 +222,9 @@ coeficientes del objetivo con los duales actuales, incluidos los que pasan a
 cero. Las variables auxiliares de ventana mantienen coeficiente cero.
 
 Cada solve inicia una búsqueda MIP nueva con `advance=0`, conservando el mismo
-objeto y su matriz. Segunda fase, reintentos y columnas cercanas a cero también
-usan esa instancia. Las restricciones auxiliares son temporales: al terminar
-cada búsqueda se retiran y se restaura el objetivo, incluso ante excepciones.
+objeto y su matriz. La segunda fase y el enriquecimiento con columnas cercanas
+a cero también usan esa instancia. Al terminar cada búsqueda se retiran las
+restricciones auxiliares y se restaura el objetivo, incluso ante excepciones.
 Si falla una actualización, la restauración o la comprobación de la estructura,
 se informa el error y se cierra la sesión sin reconstruirla. El antiguo modo
 `pricing_mode="rebuild"` se rechaza. La sesión se libera al terminar CG.
@@ -269,7 +277,6 @@ dual estuvo desactivada.
 | Mixta | Desactivadas | 4 | 3 |
 | Homogénea | Desactivadas | 4 | 3 |
 | Mixta | Solo enriquecimiento final | 4 | 4 |
-| Mixta | Las tres activas | 4 | 4 |
 
 Sin heurísticas de finalización, ambas inicializaciones certificaron el cierre
 LP y sus maestros enteros se resolvieron óptimamente sobre los respectivos
@@ -279,10 +286,8 @@ admisible, ausente del pool y de valor cero con los duales finales, permitió
 alcanzar cuatro ítems al incorporarla al maestro entero. Ese packing alcanza
 la cota por áreas de la instancia.
 
-El enriquecimiento final resolvió esta limitación en las corridas de `case2`
-analizadas; las tres heurísticas activas también alcanzaron cuatro ítems.
-Esto no garantiza el óptimo entero en otras instancias, ni demuestra que la
-segunda fase o los reintentos por sí solos resuelvan este caso.
+En esta instancia, el enriquecimiento final permitió que el maestro entero
+restringido alcanzara la cota por áreas.
 
 Como mejora futura, queda estudiar la selección de columnas de valor de
 pricing cercano a cero según su utilidad para la fase entera y la diversidad
@@ -313,7 +318,8 @@ el lote respeta `max_columns` y conserva el incumbente principal útil.
 alternativas. La deduplicación incluye la equivalencia visible al maestro:
 cantidad de ítems y celdas ocupadas; ignora IDs y ventanas auxiliares.
 Se recalcula el valor con los duales actuales y solo se aceptan valores `> EPS`.
-Un incumbente duplicado no impide usar otras columnas nuevas del lote.
+Los candidatos secundarios equivalentes a una columna del maestro o a otra
+del lote se descartan al seleccionar las alternativas.
 
 `mode="populate"` usa intensidad 2 por defecto y, si faltan alternativas,
 llama a `populate_solution_pool()` con límite de generación y tiempo acotado
@@ -352,25 +358,21 @@ Cada mecanismo tiene un flag independiente, desactivado por defecto:
 |---|---|---|
 | `USE_PRICING_SECOND_PHASE` | `use_pricing_second_phase` | `--pricing-second-phase` |
 | `USE_PRICING_FINAL_ENRICHMENT` | `use_pricing_final_enrichment` | `--pricing-final-enrichment` |
-| `USE_PRICING_DUPLICATE_RETRIES` | `use_pricing_duplicate_retries` | `--pricing-duplicate-retries` |
 
 Las opciones de `orchestrator`, `execute_with_time_limit` y `run_benchmark`
 aceptan `None` para seguir `config.py`; un booleano explícito sobrescribe solo
 su flag. El ejecutor resuelve los valores en el padre y los transmite al hijo,
 incluidos los cambios de configuración hechos en memoria con Windows spawn.
 El CLI admite también las formas `--no-pricing-*` para desactivar cada opción.
-Las ocho combinaciones mantienen la misma configuración de greedy y del pool.
+Las cuatro combinaciones mantienen la misma configuración de greedy y del pool.
 
 - La segunda fase conserva el objetivo original dentro de `1e-8` y maximiza
   cantidad de ítems. Su flag se aplica tanto al pricing principal como a las
-  búsquedas de enriquecimiento y de reintentos.
+  búsquedas de enriquecimiento.
 - El enriquecimiento final actúa cuando el pricing principal devuelve un valor
   menor o igual a `EPS`: conserva columnas útiles del resultado principal y,
   si está activa, de la segunda fase; realiza hasta 5 intentos extra con
   columnas no vacías y valor al menos `-EPS` (`EPS=1e-9`).
-- Ante un duplicado positivo, se aprovechan primero las alternativas del pool;
-  el flag de reintentos permite después hasta 5 búsquedas de otra columna nueva
-  con mejora estrictamente mayor que `EPS`.
 
 Por ejemplo, `use_pricing_final_enrichment=True, use_pricing_second_phase=False`
 habilita el enriquecimiento sin ejecutar la segunda fase, tampoco dentro de
@@ -384,20 +386,18 @@ sum(1 - z_i, i en A) + sum(z_i, i en U menos A) >= 1
 ```
 
 El corte permite subconjuntos y superconjuntos distintos, y omite las
-variables auxiliares de ventana. Se usa en los reintentos y columnas extra;
-el algoritmo base no agrega estos cortes.
+variables auxiliares de ventana. Se usa en las búsquedas de enriquecimiento.
 
 Los cortes y la restricción de segunda fase se agregan y retiran sobre el mismo
-modelo. Los reintentos heredan semilla, hilos y presupuesto restante. Su
-validación geométrica y deduplicación usan el mismo criterio que el pool.
+modelo. Las búsquedas auxiliares heredan semilla, hilos y presupuesto restante.
+La validación geométrica y la deduplicación siguen el criterio del pool.
 La evidencia de cierre siempre corresponde al pricing principal: restaurar el
 modelo o terminar una búsqueda auxiliar no crea un certificado adicional.
 
 La estabilización se configura en `config.py` mediante
 `USE_DUAL_STABILIZATION=False`, desactivada por defecto. El factor de suavizado
-es `ALPHA_DUAL_STABILIZATION=0.2`. Los tres flags de heurísticas no controlan la
-estabilización. Estas variantes no garantizan un
-pool suficiente para el óptimo entero.
+es `ALPHA_DUAL_STABILIZATION=0.2`. Esta configuración es independiente de
+las heurísticas de finalización.
 
 ## Implementación
 

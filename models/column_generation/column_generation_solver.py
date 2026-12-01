@@ -4,6 +4,7 @@ import time
 import config
 from queue import Empty
 from dataclasses import replace
+from cplex.exceptions import CplexError
 from utils.execution_result import (
     ExecutionResult, ColumnGenerationMetrics, ColumnGenerationExecutionResult,
     ColumnGenerationDiagnostics, SolverPhaseStatus,
@@ -468,7 +469,7 @@ def orchestrator(queue, manual_interruption, max_time, initial_time, config_data
                  record_iterations=True, pricing_mode="auto",
                  pool_options=None, random_seed=None, threads=None, use_pricing_pool=None,
                  use_greedy_pricing=None, use_pricing_second_phase=None,
-                 use_pricing_final_enrichment=None, use_pricing_duplicate_retries=None,
+                 use_pricing_final_enrichment=None,
                  initialization=None, initial_mixed_max_columns=None, wall_started=None):
     """Run CG with one persistent pricing instance, including auxiliary searches."""
     progress = _CGProgress(queue, case_name, time.perf_counter(), return_structured,
@@ -480,8 +481,7 @@ def orchestrator(queue, manual_interruption, max_time, initial_time, config_data
     try:
         heuristics = resolve_pricing_heuristics(
             use_pricing_second_phase=use_pricing_second_phase,
-            use_pricing_final_enrichment=use_pricing_final_enrichment,
-            use_pricing_duplicate_retries=use_pricing_duplicate_retries)
+            use_pricing_final_enrichment=use_pricing_final_enrichment)
         use_greedy_pricing = _resolve_greedy_pricing(use_greedy_pricing)
         initial_options = resolve_initialization(initialization, initial_mixed_max_columns)
         for name, value, lower in (("random_seed", random_seed, 0), ("threads", threads, 1)):
@@ -581,8 +581,14 @@ def orchestrator(queue, manual_interruption, max_time, initial_time, config_data
                 return refined[0], candidate.value, refined[2]
             return refined
 
-        def solve_auxiliary(excluded, kind):
-            progress.start_phase("pricing", pricing_kind=kind, original_duals=False)
+        def improving_duplicate(slice_):
+            if slice_ is None or slice_master_key(slice_) not in master_keys:
+                return None
+            candidate = candidate_from_slice(slice_, dual_prices, geometry)
+            return candidate if candidate.value > EPS else None
+
+        def solve_auxiliary(excluded):
+            progress.start_phase("pricing", pricing_kind="extra", original_duals=False)
             model = prepare_pricing(pricing_dual_prices)
             with temporary_pricing_changes(model, queue):
                 with timed_component(queue, "pricing_build"):
@@ -697,22 +703,49 @@ def orchestrator(queue, manual_interruption, max_time, initial_time, config_data
                 item_width, slice_height, use_pricing_second_phase=False)
             new_slice, objective_value_slave_model, active_variables = primary
             primary_time_s = time.perf_counter() - primary_started if pool_enabled else 0.0
+            candidate_value = objective_value_slave_model
             extras = []
-            if (pool_enabled and objective_value_slave_model is not None
-                    and objective_value_slave_model > EPS):
-                extras = collect_pricing_extras(
-                    slave_model, pricing_dual_prices, geometry, master_keys, new_slice,
-                    pool_options, progress, primary_time_s,
-                    remaining_time)
-            # Pool candidates and the main status/bound are frozen before phase two.
-            new_slice, _, active_variables = refine_pricing(slave_model, primary)
+            duplicate_source = "primary"
+            # At this point the keys belong to the last solved master.
+            duplicate = improving_duplicate(new_slice)
+            if duplicate is None:
+                if (pool_enabled and objective_value_slave_model is not None
+                        and objective_value_slave_model > EPS):
+                    extras = collect_pricing_extras(
+                        slave_model, pricing_dual_prices, geometry, master_keys, new_slice,
+                        pool_options, progress, primary_time_s, remaining_time)
+                # Pool candidates and the main status/bound are frozen before phase two.
+                new_slice, candidate_value, active_variables = refine_pricing(slave_model, primary)
+                if new_slice is not primary[0]:
+                    duplicate_source = "phase2"
+                    duplicate = improving_duplicate(new_slice)
+            if duplicate is not None:
+                progress.diagnostics = replace(
+                    progress.diagnostics, lp_convergence_proven=False,
+                    convergence_basis=None, lp_certificate_time_s=None,
+                )
+                progress.stop_cg("duplicate")
+                item_count, cells = duplicate.master_key
+                existing_slice = next(
+                    slice_ for slice_ in slices if slice_master_key(slice_) == duplicate.master_key
+                )
+                variable = f"p_{existing_slice.get_id()}"
+                try:
+                    lower = master_model.variables.get_lower_bounds(variable)
+                    upper = master_model.variables.get_upper_bounds(variable)
+                    master_reduced_cost = master_model.solution.get_reduced_costs(variable)
+                    master_details = f"bounds=({lower}, {upper}), CPLEX reduced cost={master_reduced_cost}"
+                except CplexError as error:
+                    master_details = f"unable to inspect master variable: {error}"
+                cell_duals = [((x, y), dual_prices["pi"].get(f"({x},{y})", 0.0)) for x, y in cells]
+                print(
+                    f"Improving duplicate from pricing {duplicate_source} in the solved master. "
+                    f"{variable}, {master_details}, items={item_count}, cell duals={cell_duals}, "
+                    f"primary objective={objective_value_slave_model}, "
+                    f"candidate objective={candidate_value}, "
+                    f"recalculated reduced cost={duplicate.value}, EPS={EPS}. Stopping generation."
+                )
             progress.end_phase()
-
-            is_duplicate = False
-
-            # Validate duplicates only when a new slice was generated
-            if new_slice is not None:
-                is_duplicate = slice_master_key(new_slice) in master_keys
 
             # Stop if the slave did not return a feasible solution
             if objective_value_slave_model is None:
@@ -725,6 +758,8 @@ def orchestrator(queue, manual_interruption, max_time, initial_time, config_data
             if progress.current_iteration is not None:
                 progress.current_iteration.completed = True
             progress.snapshot()
+            if duplicate is not None:
+                break
 
             # If the slave objective is at most EPS, there is no significant improvement yet,
             # but a few additional slices are generated before stopping.
@@ -748,7 +783,7 @@ def orchestrator(queue, manual_interruption, max_time, initial_time, config_data
                     if remaining_time() <= 0:
                         break
                     new_extra_slice, objective_value_extra, extra_active_variables = solve_auxiliary(
-                        excluded_solutions, "extra")
+                        excluded_solutions)
 
                     # Stop extra-slice generation if the slave is infeasible
                     if objective_value_extra is None:
@@ -793,57 +828,6 @@ def orchestrator(queue, manual_interruption, max_time, initial_time, config_data
                 iteration += 1
                 progress.end_iteration("column_batch_added" if pool_enabled else "column_added", len(slices))
                 continue
-
-            if is_duplicate:
-                reduced_cost_real, item_count, dual_sum = calculate_real_reduced_cost(new_slice, dual_prices, item_width, item_height)
-                print(
-                    "Duplicate slice detected. "
-                    f"Slave objective={objective_value_slave_model}, "
-                    f"items={item_count}, "
-                    f"occupationDualSum={dual_sum}, "
-                    f"fullReducedCost={reduced_cost_real}"
-                )
-
-                if not heuristics.duplicate_retries:
-                    progress.stop_cg("duplicate")
-                    print("Duplicate positive reduced-cost column returned by pricing. Stopping generation.")
-                    break
-
-                excluded_solutions = []
-                if active_variables:
-                    excluded_solutions.append(active_variables)
-
-                added_alternative = False
-                for _ in range(MAX_EXTRA):
-                    if remaining_time() <= 0:
-                        break
-                    new_alternative_slice, objective_value_alternativa, alternative_active_variables = solve_auxiliary(
-                        excluded_solutions, "duplicate_retry")
-
-                    if objective_value_alternativa is None:
-                        break
-
-                    if objective_value_alternativa <= EPS:
-                        print("[DUPLICATE] No alternative with positive improvement found.")
-                        break
-
-                    if new_alternative_slice is None or not alternative_active_variables:
-                        break
-
-                    if add_column(new_alternative_slice,
-                                  reported_objective=objective_value_alternativa):
-                        added_alternative = True
-                        break
-
-                    excluded_solutions.append(alternative_active_variables)
-
-                if added_alternative:
-                    progress.end_iteration("alternative_column_added", len(slices))
-                    continue
-
-                print("Duplicate slice detected without a new alternative. Stopping generation.")
-                progress.stop_cg("duplicate")
-                break
 
             # Stop if the slave did not generate a slice
             if new_slice is None:
@@ -958,7 +942,7 @@ def execute_with_time_limit(max_time, instance=None, *,
                             record_iterations=True, pricing_mode="auto", pool_options=None,
                             random_seed=None, threads=None, use_pricing_pool=None,
                             use_greedy_pricing=None, use_pricing_second_phase=None,
-                            use_pricing_final_enrichment=None, use_pricing_duplicate_retries=None,
+                            use_pricing_final_enrichment=None,
                             initialization=None, initial_mixed_max_columns=None):
     """Execute one instance with a persistent pricing model."""
     started = time.perf_counter()
@@ -995,8 +979,7 @@ def execute_with_time_limit(max_time, instance=None, *,
         initial_options = resolve_initialization(initialization, initial_mixed_max_columns)
         heuristics = resolve_pricing_heuristics(
             use_pricing_second_phase=use_pricing_second_phase,
-            use_pricing_final_enrichment=use_pricing_final_enrichment,
-            use_pricing_duplicate_retries=use_pricing_duplicate_retries)
+            use_pricing_final_enrichment=use_pricing_final_enrichment)
         queue = multiprocessing.Queue()
         config_data = ConfigData(
             bin_width=instance["bin_width"], bin_height=instance["bin_height"],

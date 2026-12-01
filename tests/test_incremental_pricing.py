@@ -267,8 +267,7 @@ def test_reuse_preserves_normalized_output_feasibility(dimensions):
     value, slices = orchestrator(
         Queue(), None, 10, time.perf_counter(), ConfigData(*dimensions),
         return_solution=True, use_pricing_second_phase=False,
-                              use_pricing_final_enrichment=False,
-                              use_pricing_duplicate_retries=False, pricing_mode="reuse")
+                              use_pricing_final_enrichment=False, pricing_mode="reuse")
     assert value == 4
     validate_feasibility(slices, dimensions[0], dimensions[1], value)
 
@@ -280,7 +279,6 @@ def test_pricing_mode_reaches_spawned_solver(pricing_mode, case_name, expected):
     result = execute_with_time_limit(
         20, instance=get_instance(case_name), use_pricing_second_phase=False,
                                               use_pricing_final_enrichment=False,
-                                              use_pricing_duplicate_retries=False,
         **options)
     assert result.execution.termination_status == "Normal"
     assert result.execution.objective_value == expected
@@ -312,8 +310,7 @@ def test_default_base_call_reuses_one_real_model(monkeypatch, heuristics):
         Queue(), None, 10, time.perf_counter(), ConfigData(6, 4, 2, 3),
         # This control checks one exact preparation per iteration.
         return_structured=True, use_pricing_second_phase=heuristics,
-                                use_pricing_final_enrichment=heuristics,
-                                use_pricing_duplicate_retries=heuristics, use_greedy_pricing=False)
+                                use_pricing_final_enrichment=heuristics, use_greedy_pricing=False)
     assert result.execution.termination_status == "Normal"
     assert result.execution.objective_value == 4
     assert len(sessions) == 1
@@ -325,7 +322,7 @@ def test_default_base_call_reuses_one_real_model(monkeypatch, heuristics):
 
 @pytest.mark.parametrize("fail_auxiliary", [False, True])
 @pytest.mark.parametrize("second_phase", [False, True])
-def test_retries_and_extras_share_one_model_and_clean_up_on_error(monkeypatch, fail_auxiliary, second_phase):
+def test_enrichment_reuses_main_pricing_model_and_restores_state(monkeypatch, fail_auxiliary, second_phase):
     from objects import Item, Slice
     from utils.status_normalizer import map_cplex_lp_status, map_cplex_mip_status
 
@@ -359,8 +356,7 @@ def test_retries_and_extras_share_one_model_and_clean_up_on_error(monkeypatch, f
                 closed_shapes.append(structure(self.model))
             super().close()
     monkeypatch.setattr(cg, "IncrementalPricingModel", ObservedPricing)
-    responses = iter([(seed, 1.0, ["z_x_0_0"]),
-                      (column(1), 1.0, ["z_x_1_0"]),
+    responses = iter([(column(1), 1.0, ["z_x_1_0"]),
                       (column(2), 0.0, ["z_x_2_0"]),
                       (column(3), 0.0, ["z_x_3_0"]), (None, None, [])])
     baseline = []
@@ -369,7 +365,7 @@ def test_retries_and_extras_share_one_model_and_clean_up_on_error(monkeypatch, f
             baseline.append(structure(model))
         cuts = [name for name in model.linear_constraints.get_names() if name.startswith("nogood_")]
         calls.append((model, len(cuts), model.parameters.threads.get(), model.parameters.randomseed.get()))
-        if fail_auxiliary and len(calls) == 4:
+        if fail_auxiliary and len(calls) == 3:
             raise RuntimeError("auxiliary search failed")
         response = next(responses)
         raw = 101 if response[1] is not None else 103
@@ -379,12 +375,12 @@ def test_retries_and_extras_share_one_model_and_clean_up_on_error(monkeypatch, f
     monkeypatch.setattr(cg, "solve_slave_model", pricing)
     result = orchestrator(Queue(), None, 10, time.perf_counter(), ConfigData(4, 4, 1, 1),
                           return_structured=True, use_pricing_second_phase=second_phase,
-                          use_pricing_final_enrichment=True, use_pricing_duplicate_retries=True,
+                          use_pricing_final_enrichment=True,
                           use_pricing_pool=False, use_greedy_pricing=False,
                           random_seed=7, threads=1)
     assert len(sessions) == sessions[0].build_count == 1
     assert all(call[0] is calls[0][0] for call in calls)
-    assert [call[1] for call in calls] == ([0, 1, 0, 1] if fail_auxiliary else [0, 1, 0, 1, 2])
+    assert [call[1] for call in calls] == ([0, 0, 1] if fail_auxiliary else [0, 0, 1, 2])
     assert all(call[2:] == (1, 7) for call in calls)
     assert closed_shapes == baseline
     assert result.diagnostics.pricing_objective == result.diagnostics.pricing_best_bound == 0.0
